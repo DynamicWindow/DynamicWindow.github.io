@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DynamicWindow 폰 전송</title>
+<style>body{font:16px system-ui,sans-serif;background:#111;color:#eee;max-width:420px;margin:0 auto;padding:24px;text-align:center}
+input,button{font:inherit;padding:12px 16px;border-radius:12px;border:0;margin:6px}input{width:9em;text-align:center;font-size:28px;letter-spacing:.2em;background:#222;color:#fff}
+button{background:#4a8cff;color:#fff}#code{font-size:44px;letter-spacing:.2em;margin:16px}#st{color:#9ab;min-height:1.5em}small{color:#789}</style></head>
+<body><h2>DynamicWindow</h2>
+<div id="join"><p>PC에 보이는 6자리 코드를 입력하세요</p><input id="in" inputmode="numeric" maxlength="6" placeholder="000000"><br><button id="go">연결</button></div>
+<div id="host" hidden><div id="code"></div><button id="ok" hidden>허용</button></div>
+<div id="send" hidden><input type="file" id="f"></div>
+<p id="st"></p><div id="dl"></div><small>코드는 3분 뒤, 또는 연결되면 바로 만료됩니다. 파일은 서버를 거치지 않고 기기끼리 직접 전달됩니다.</small>
+<script type="module">
+import { Link, newCode } from './dw.js';
+const $ = id => document.getElementById(id), st = t => $('st').textContent = t;
+let link, verify = false, pull = null;
+// 앱(WebView2) 안에서 돌 때만 있는 다리: 앱으로 소식을 보내고, 앱의 명령(허용, 취소, 접속, 파일 보내기)을 받는다
+const bridge = window.chrome?.webview, post = m => bridge?.postMessage(m);
+function wire() {
+  link.addEventListener('open', () => { st('연결됨'); $('send').hidden = false; $('join').hidden = true; $('host').hidden = true; });
+  link.addEventListener('closed', e => { st(e.detail); $('send').hidden = true; });
+  link.addEventListener('progress', e => st(Math.round(100 * (e.detail.sent ?? e.detail.got) / Math.max(1, e.detail.size)) + '%'));
+  link.addEventListener('file', e => { st(e.detail.ok ? '받음: ' + e.detail.name : '파일이 온전하지 않습니다'); const a = document.createElement('a'); a.href = URL.createObjectURL(e.detail.blob); a.download = e.detail.name; a.textContent = '저장: ' + e.detail.name; $('dl').append(a); });
+  window.dw = link;
+  link.addEventListener('peer', () => post({ t: 'peer' }));
+  link.addEventListener('open', () => post({ t: 'open' }));
+  link.addEventListener('closed', e => post({ t: 'closed', reason: e.detail }));
+  let lastP = 0; link.addEventListener('progress', e => { const n = performance.now(); if (n - lastP < 100 && (e.detail.sent ?? e.detail.got) < e.detail.size) return; lastP = n; post({ t: 'progress', p: (e.detail.sent ?? e.detail.got) / Math.max(1, e.detail.size) }); });
+  link.addEventListener('file', async e => { let hash = ''; if (verify) hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await e.detail.blob.arrayBuffer()))].map(x => x.toString(16).padStart(2, '0')).join(''); post({ t: 'file', name: e.detail.name, ok: e.detail.ok, hash }); });
+}
+if (location.hash === '#host') {                 // PC(앱 안의 WebView2)가 여는 쪽
+  $('join').hidden = true; $('host').hidden = false;
+  const code = newCode(); $('code').textContent = code; link = new Link(code, true); wire();
+  link.addEventListener('peer', () => { st('폰이 연결을 요청했습니다'); $('ok').hidden = false; });
+  $('ok').onclick = () => { $('ok').hidden = true; link.approve(); };
+  post({ t: 'code', code }); link.start();
+} else {
+  $('go').onclick = () => { const c = $('in').value.trim(); if (!/^\d{6}$/.test(c)) return st('6자리 숫자를 입력하세요'); link = new Link(c, false); wire(); st('찾는 중...'); link.start(); };
+}
+bridge?.addEventListener('message', async e => {
+  const m = e.data;
+  if (m.t === 'approve') link?.approve(); else if (m.t === 'cancel') link?.cancel(); else if (m.t === 'verify') verify = true;
+  else if (m.t === 'join') { $('in').value = m.code; $('go').click(); }
+  else if (m.t === 'send') {          // 앱이 파일을 조각씩 건넨다(폴더를 웹에 열지 않는다): 다음 조각을 달라고 하면 앱이 base64로 준다
+    try { await link.sendStream({ name: m.name, size: m.size, type: '' }, () => new Promise(r => { pull = r; post({ t: 'pull' }); })); post({ t: 'sent' }); } catch (x) { post({ t: 'error', msg: String(x) }); }
+  } else if (m.t === 'chunk') {
+    const r = pull; pull = null;
+    try { if (m.end) r?.(null); else { const s = atob(m.b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); r?.(u.buffer); } }
+    catch (x) { post({ t: 'error', msg: String(x) }); r?.(null); }
+  }          // shortcut: 파일 전체를 메모리로 읽는다, 큰 파일은 조각으로 읽게 바꿀 것
+});
+$('f').onchange = () => link.sendFile($('f').files[0]);
+post({ t: 'ready' });
+</script></body></html>

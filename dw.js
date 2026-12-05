@@ -1,0 +1,98 @@
+// DynamicWindow 폰 전송: 6자리 코드 -> 공개 WebTorrent 트래커로 서로 찾기 -> WebRTC 직접 연결 -> 파일 전송.
+// 파일은 서버를 거치지 않는다(트래커는 연결 정보만 전달). 코드는 3분 뒤, 또는 상대가 붙으면 즉시 만료된다.
+export const TRACKERS = ['wss://tracker.openwebtorrent.com', 'wss://tracker.webtorrent.dev'];   // shortcut: 공개 트래커는 죽을 수 있다, 앱 설정에서 바꿀 수 있게 열어 둘 것
+export const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+export const CODE_TTL_MS = 3 * 60 * 1000;
+const CHUNK = 16 * 1024, HIGH = 1 << 20;
+
+const rid = () => [...crypto.getRandomValues(new Uint8Array(10))].map(b => b.toString(16).padStart(2, '0')).join('');   // 20자
+export function newCode() {                       // 한쪽으로 치우치지 않게 거절 표본 추출
+  const a = new Uint32Array(1), lim = 4294000000;
+  do crypto.getRandomValues(a); while (a[0] >= lim);
+  return String(a[0] % 1000000).padStart(6, '0');
+}
+async function infoHash(code) {
+  const d = await crypto.subtle.digest('SHA-1', new TextEncoder().encode('dynamicwindow:v1:' + code));
+  return String.fromCharCode(...new Uint8Array(d));
+}
+const waitIce = pc => new Promise(r => {
+  if (pc.iceGatheringState === 'complete') return r();
+  const f = () => pc.iceGatheringState === 'complete' && (pc.removeEventListener('icegatheringstatechange', f), r());
+  pc.addEventListener('icegatheringstatechange', f); setTimeout(r, 4000);
+});
+
+/** 같은 코드의 방에서 상대를 찾는다. host=true면 코드를 만든 쪽(PC), 아니면 코드를 입력한 쪽(폰). */
+export class Link extends EventTarget {
+  constructor(code, host) { super(); this.code = code; this.host = host; this.id = rid(); this.socks = []; this.done = false; this.pc = null; this.ch = null; this.rx = null; }
+  emit(t, d) { this.dispatchEvent(new CustomEvent(t, { detail: d })); }
+  async start() {
+    this.hash = await infoHash(this.code);
+    this.timer = setTimeout(() => this.expire('만료됨'), CODE_TTL_MS);
+    for (const u of TRACKERS) this.open(u);
+    if (!this.host) await this.makeOffer();
+  }
+  open(u) {
+    let w; try { w = new WebSocket(u); } catch { return; }
+    this.socks.push(w);
+    w.onopen = () => { if (this.host) this.send(w, { numwant: 0 }); else if (this.offer) this.send(w, this.offer); };
+    w.onmessage = e => { try { const m = JSON.parse(e.data); (this.log ??= []).push(Object.keys(m).join(',') + (m.failure_reason ? ' FAIL:' + m.failure_reason : '')); this.onTracker(w, m).catch(x => this.log.push('ERR ' + x)); } catch { } };
+  }
+  send(w, extra) { if (w.readyState === 1) w.send(JSON.stringify({ action: 'announce', info_hash: this.hash, peer_id: this.id, uploaded: 0, downloaded: 0, left: this.host ? 0 : 1, event: 'started', ...extra })); }
+  async makeOffer() {
+    this.pc = new RTCPeerConnection({ iceServers: ICE });
+    this.ch = this.pc.createDataChannel('dw'); this.wire(this.ch);
+    await this.pc.setLocalDescription(await this.pc.createOffer()); await waitIce(this.pc);
+    this.oid = rid();
+    this.offer = { numwant: 5, offers: [{ offer_id: this.oid, offer: { type: 'offer', sdp: this.pc.localDescription.sdp } }] };
+    this.socks.forEach(w => this.send(w, this.offer));
+  }
+  async onTracker(w, m) {
+    if (this.done || m.info_hash !== this.hash || m.peer_id === this.id) return;
+    if (this.host && m.offer && !this.pending) { this.pending = { m, w }; this.emit('peer'); }       // 첫 번째로 온 상대만 받고, 사용자가 허용하기 전에는 답하지 않는다
+    else if (!this.host && m.answer && m.offer_id === this.oid && !this.answered) {
+      this.answered = true; await this.pc.setRemoteDescription(m.answer); this.closeTrackers();
+    }
+  }
+  async approve() {                                              // PC에서 "허용"을 눌렀을 때만 답을 보낸다
+    const { m, w } = this.pending; if (this.pc || this.done) return;
+    const pc = this.pc = new RTCPeerConnection({ iceServers: ICE });
+    pc.ondatachannel = e => { this.ch = e.channel; this.wire(this.ch); };
+    await pc.setRemoteDescription(m.offer); await pc.setLocalDescription(await pc.createAnswer()); await waitIce(pc);
+    // 답에는 등록 정보(event, left 등)를 붙이지 않는다: 붙이면 tracker.openwebtorrent.com이 상대에게 전달하지 않는다(시험으로 확인)
+    w.send(JSON.stringify({ action: 'announce', info_hash: this.hash, peer_id: this.id, numwant: 0, to_peer_id: m.peer_id, offer_id: m.offer_id, answer: { type: 'answer', sdp: pc.localDescription.sdp } }));
+    setTimeout(() => this.closeTrackers(), 2500);                 // 사용되는 즉시 코드 만료: 답이 전달될 시간만 잠깐 둔다
+  }
+  deny() { this.pending = null; }                                 // 거절하면 다음 상대를 기다린다
+  closeTrackers() { clearTimeout(this.timer); this.socks.forEach(w => { try { w.close(); } catch { } }); this.socks = []; }
+  expire(why) { if (this.done) return; this.done = true; this.closeTrackers(); try { this.pc?.close(); } catch { } this.emit('closed', why); }
+  cancel() { this.expire('취소됨'); }
+  wire(ch) {
+    ch.binaryType = 'arraybuffer'; ch.bufferedAmountLowThreshold = HIGH / 2;
+    ch.onopen = () => this.emit('open');
+    ch.onclose = () => this.emit('closed', '연결이 끊어졌습니다');          // 끊기면 같은 코드로 다시 붙지 못한다(새 코드가 필요)
+    ch.onmessage = e => this.onData(e.data);
+  }
+  /** next()가 다음 조각(ArrayBuffer)을 주고, 끝나면 null을 준다. 채널이 밀리면 기다린다. */
+  async sendStream(meta, next) {
+    const ch = this.ch; ch.send(JSON.stringify({ t: 'meta', ...meta })); let sent = 0;
+    let nxt = next();          // 보내는 동안 다음 조각을 미리 요청해 둔다(왕복 대기를 숨긴다)
+    for (let c; (c = await nxt); ) {
+      nxt = next();
+      for (let o = 0; o < c.byteLength; o += CHUNK) {
+        if (ch.bufferedAmount > HIGH) await new Promise(r => ch.addEventListener('bufferedamountlow', r, { once: true }));
+        ch.send(c.slice(o, o + CHUNK));
+      }
+      sent += c.byteLength; this.emit('progress', { sent, size: meta.size });
+    }
+    ch.send(JSON.stringify({ t: 'end' }));
+    while (ch.bufferedAmount > 0 && ch.readyState === 'open') await new Promise(r => setTimeout(r, 40));          // 상대에게 다 건너간 뒤에 끝났다고 알린다
+  }
+  sendFile(file) { let o = 0; return this.sendStream({ name: file.name, size: file.size, type: file.type }, async () => { if (o >= file.size) return null; const c = await file.slice(o, o + 65536).arrayBuffer(); o += 65536; return c; }); }
+  onData(d) {
+    if (typeof d === 'string') {
+      const m = JSON.parse(d);
+      if (m.t === 'meta') this.rx = { ...m, got: 0, parts: [] };
+      else if (m.t === 'end' && this.rx) { const f = this.rx; this.rx = null; this.emit('file', { name: f.name, blob: new Blob(f.parts, { type: f.type }), ok: f.got === f.size }); }
+    } else if (this.rx) { this.rx.parts.push(d); this.rx.got += d.byteLength; this.emit('progress', { got: this.rx.got, size: this.rx.size }); }
+  }
+}
