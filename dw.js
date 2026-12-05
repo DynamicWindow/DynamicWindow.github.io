@@ -60,6 +60,7 @@ export class Link extends EventTarget {
   async onTracker(w, m) {
     if (this.done || m.info_hash !== this.hash || m.peer_id === this.id) return;
     if (this.host && m.offer && !this.pending) { this.pending = { m, w }; this.emit('peer'); }       // 첫 번째로 온 상대만 받고, 사용자가 허용하기 전에는 답하지 않는다
+    else if (this.host && m.offer && this.answerMsg && m.offer_id === this.pending?.m.offer_id) w.send(JSON.stringify(this.answerMsg));          // 폰이 화면이 꺼졌다 켜지며 같은 요청을 다시 보냈다: 놓쳤을 답을 다시 보낸다
     else if (!this.host && m.answer && m.offer_id === this.oid && !this.answered) {
       this.answered = true; await this.pc.setRemoteDescription(m.answer); this.closeTrackers();
     }
@@ -71,8 +72,9 @@ export class Link extends EventTarget {
     pc.ondatachannel = e => { this.ch = e.channel; this.wire(this.ch); };
     await pc.setRemoteDescription(m.offer); await pc.setLocalDescription(await pc.createAnswer()); await waitIce(pc);
     // 답에는 등록 정보(event, left 등)를 붙이지 않는다: 붙이면 tracker.openwebtorrent.com이 상대에게 전달하지 않는다(시험으로 확인)
-    w.send(JSON.stringify({ action: 'announce', info_hash: this.hash, peer_id: this.id, numwant: 0, to_peer_id: m.peer_id, offer_id: m.offer_id, answer: { type: 'answer', sdp: pc.localDescription.sdp } }));
-    setTimeout(() => this.closeTrackers(), 2500);                 // 사용되는 즉시 코드 만료: 답이 전달될 시간만 잠깐 둔다
+    this.answerMsg = { action: 'announce', info_hash: this.hash, peer_id: this.id, numwant: 0, to_peer_id: m.peer_id, offer_id: m.offer_id, answer: { type: 'answer', sdp: pc.localDescription.sdp } };
+    w.send(JSON.stringify(this.answerMsg));
+    // 트래커 연결은 연결이 맺어질 때(채널이 열릴 때)까지 둔다: 폰이 놓친 답을 다시 보내야 할 수 있다. 첫 요청만 받으므로 코드는 이미 사용된 것이다.
   }
   deny() { this.pending = null; }                                 // 거절하면 다음 상대를 기다린다
   iceInfo() { const pc = this.pc; return `나: ${candSummary(pc?.localDescription?.sdp || '')} / 상대: ${candSummary(pc?.remoteDescription?.sdp || '')}`; }
@@ -89,7 +91,7 @@ export class Link extends EventTarget {
   cancel() { this.expire('취소됨'); }
   wire(ch) {
     ch.binaryType = 'arraybuffer'; ch.bufferedAmountLowThreshold = HIGH / 2;
-    ch.onopen = () => this.emit('open');
+    ch.onopen = () => { this.closeTrackers(); this.emit('open'); };          // 연결되면 코드는 즉시 만료(트래커 연결을 닫는다)
     ch.onclose = () => this.emit('closed', '연결이 끊어졌습니다');          // 끊기면 같은 코드로 다시 붙지 못한다(새 코드가 필요)
     ch.onmessage = e => this.onData(e.data);
   }
