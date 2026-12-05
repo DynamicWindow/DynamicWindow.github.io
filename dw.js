@@ -5,6 +5,12 @@ export const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudfla
 export const CODE_TTL_MS = 3 * 60 * 1000;
 const CHUNK = 16 * 1024, HIGH = 1 << 20;
 
+/** SDP의 연결 후보를 종류별로 센다(진단용): host(같은 망 주소, .local이면 이름으로 가린 것), srflx(공인 주소), relay(중계). */
+export function candSummary(sdp) {
+  const c = { host: 0, srflx: 0, relay: 0, prflx: 0, mdns: 0 };
+  for (const l of sdp.split(String.fromCharCode(10))) if (l.startsWith('a=candidate')) { const p = l.trim().split(' '); const t = p[p.indexOf('typ') + 1]; c[t] = (c[t] || 0) + 1; if (p[4]?.endsWith('.local')) c.mdns++; }
+  return `host ${c.host}(이름 ${c.mdns}) srflx ${c.srflx} relay ${c.relay}`;
+}
 const rid = () => [...crypto.getRandomValues(new Uint8Array(10))].map(b => b.toString(16).padStart(2, '0')).join('');   // 20자
 export function newCode() {                       // 한쪽으로 치우치지 않게 거절 표본 추출
   const a = new Uint32Array(1), lim = 4294000000;
@@ -29,17 +35,22 @@ export class Link extends EventTarget {
     this.hash = await infoHash(this.code);
     this.timer = setTimeout(() => this.expire('만료됨'), CODE_TTL_MS);
     for (const u of TRACKERS) this.open(u);
+    this.keep = setInterval(() => this.refresh(), 20000);          // 트래커가 연결을 끊거나 등록을 잊어도 다시 알린다
+    if (!this.host) setTimeout(() => { if (!this.answered && !this.done) this.emit('hint', { open: this.socks.filter(s => s.readyState === 1).length, total: TRACKERS.length }); }, 15000);
     if (!this.host) await this.makeOffer();
   }
   open(u) {
     let w; try { w = new WebSocket(u); } catch { return; }
     this.socks.push(w);
-    w.onopen = () => { if (this.host) this.send(w, { numwant: 0 }); else if (this.offer) this.send(w, this.offer); };
+    w.__u = u;
+    w.onerror = w.onclose = () => { if (!this.done) this.emit('status', { open: this.socks.filter(s => s.readyState === 1).length, total: TRACKERS.length }); };
+    w.onopen = () => { this.emit('status', { open: this.socks.filter(s => s.readyState === 1).length, total: TRACKERS.length }); if (this.host) this.send(w, { numwant: 0 }); else if (this.offer) this.send(w, this.offer); };
     w.onmessage = e => { try { const m = JSON.parse(e.data); (this.log ??= []).push(Object.keys(m).join(',') + (m.failure_reason ? ' FAIL:' + m.failure_reason : '')); this.onTracker(w, m).catch(x => this.log.push('ERR ' + x)); } catch { } };
   }
   send(w, extra) { if (w.readyState === 1) w.send(JSON.stringify({ action: 'announce', info_hash: this.hash, peer_id: this.id, uploaded: 0, downloaded: 0, left: this.host ? 0 : 1, event: 'started', ...extra })); }
   async makeOffer() {
     this.pc = new RTCPeerConnection({ iceServers: ICE });
+    this.pc.onconnectionstatechange = () => { this.emit('conn', this.pc.connectionState); if (this.pc.connectionState === 'failed') this.emit('ice', this.iceInfo()); };
     this.ch = this.pc.createDataChannel('dw'); this.wire(this.ch);
     await this.pc.setLocalDescription(await this.pc.createOffer()); await waitIce(this.pc);
     this.oid = rid();
@@ -56,6 +67,7 @@ export class Link extends EventTarget {
   async approve() {                                              // PC에서 "허용"을 눌렀을 때만 답을 보낸다
     const { m, w } = this.pending; if (this.pc || this.done) return;
     const pc = this.pc = new RTCPeerConnection({ iceServers: ICE });
+    pc.onconnectionstatechange = () => { this.emit('conn', pc.connectionState); if (pc.connectionState === 'failed') this.emit('ice', this.iceInfo()); };
     pc.ondatachannel = e => { this.ch = e.channel; this.wire(this.ch); };
     await pc.setRemoteDescription(m.offer); await pc.setLocalDescription(await pc.createAnswer()); await waitIce(pc);
     // 답에는 등록 정보(event, left 등)를 붙이지 않는다: 붙이면 tracker.openwebtorrent.com이 상대에게 전달하지 않는다(시험으로 확인)
@@ -63,7 +75,16 @@ export class Link extends EventTarget {
     setTimeout(() => this.closeTrackers(), 2500);                 // 사용되는 즉시 코드 만료: 답이 전달될 시간만 잠깐 둔다
   }
   deny() { this.pending = null; }                                 // 거절하면 다음 상대를 기다린다
-  closeTrackers() { clearTimeout(this.timer); this.socks.forEach(w => { try { w.close(); } catch { } }); this.socks = []; }
+  iceInfo() { const pc = this.pc; return `나: ${candSummary(pc?.localDescription?.sdp || '')} / 상대: ${candSummary(pc?.remoteDescription?.sdp || '')}`; }
+  refresh() {
+    if (this.done) return;
+    for (const u of TRACKERS) {
+      const w = this.socks.find(s => s.__u === u);
+      if (!w || w.readyState > 1) { this.socks = this.socks.filter(s => s !== w); this.open(u); }
+      else if (w.readyState === 1) this.host ? this.send(w, { numwant: 0 }) : (this.offer && !this.answered && this.send(w, this.offer));
+    }
+  }
+  closeTrackers() { clearInterval(this.keep); clearTimeout(this.timer); this.socks.forEach(w => { try { w.close(); } catch { } }); this.socks = []; }
   expire(why) { if (this.done) return; this.done = true; this.closeTrackers(); try { this.pc?.close(); } catch { } this.emit('closed', why); }
   cancel() { this.expire('취소됨'); }
   wire(ch) {
@@ -85,14 +106,15 @@ export class Link extends EventTarget {
       sent += c.byteLength; this.emit('progress', { sent, size: meta.size });
     }
     ch.send(JSON.stringify({ t: 'end' }));
-    while (ch.bufferedAmount > 0 && ch.readyState === 'open') await new Promise(r => setTimeout(r, 40));          // 상대에게 다 건너간 뒤에 끝났다고 알린다
+    await new Promise(r => { this._ack = r; setTimeout(r, 30000); });          // 받는 쪽이 "다 받았다"고 확인해 줄 때까지 기다린다(그 전에 닫으면 마지막 조각이 잘린다)
   }
   sendFile(file) { let o = 0; return this.sendStream({ name: file.name, size: file.size, type: file.type }, async () => { if (o >= file.size) return null; const c = await file.slice(o, o + 65536).arrayBuffer(); o += 65536; return c; }); }
   onData(d) {
     if (typeof d === 'string') {
       const m = JSON.parse(d);
       if (m.t === 'meta') this.rx = { ...m, got: 0, parts: [] };
-      else if (m.t === 'end' && this.rx) { const f = this.rx; this.rx = null; this.emit('file', { name: f.name, blob: new Blob(f.parts, { type: f.type }), ok: f.got === f.size }); }
+      else if (m.t === 'end' && this.rx) { const f = this.rx; this.rx = null; this.ch.send(JSON.stringify({ t: 'ack' })); this.emit('file', { name: f.name, blob: new Blob(f.parts, { type: f.type }), ok: f.got === f.size }); }
+      else if (m.t === 'ack') this._ack?.();
     } else if (this.rx) { this.rx.parts.push(d); this.rx.got += d.byteLength; this.emit('progress', { got: this.rx.got, size: this.rx.size }); }
   }
 }
