@@ -50,7 +50,7 @@ export class Link extends EventTarget {
   send(w, extra) { if (w.readyState === 1) w.send(JSON.stringify({ action: 'announce', info_hash: this.hash, peer_id: this.id, uploaded: 0, downloaded: 0, left: this.host ? 0 : 1, event: 'started', ...extra })); }
   async makeOffer() {
     this.pc = new RTCPeerConnection({ iceServers: ICE });
-    this.pc.onconnectionstatechange = () => { this.emit('conn', this.pc.connectionState); if (this.pc.connectionState === 'failed') this.emit('ice', this.iceInfo()); };
+    this.pc.onconnectionstatechange = () => this.connChanged(this.pc);
     this.ch = this.pc.createDataChannel('dw'); this.wire(this.ch);
     await this.pc.setLocalDescription(await this.pc.createOffer()); await waitIce(this.pc);
     this.oid = rid();
@@ -68,7 +68,7 @@ export class Link extends EventTarget {
   async approve() {                                              // PC에서 "허용"을 눌렀을 때만 답을 보낸다
     const { m, w } = this.pending; if (this.pc || this.done) return;
     const pc = this.pc = new RTCPeerConnection({ iceServers: ICE });
-    pc.onconnectionstatechange = () => { this.emit('conn', pc.connectionState); if (pc.connectionState === 'failed') this.emit('ice', this.iceInfo()); };
+    pc.onconnectionstatechange = () => this.connChanged(pc);
     pc.ondatachannel = e => { this.ch = e.channel; this.wire(this.ch); };
     await pc.setRemoteDescription(m.offer); await pc.setLocalDescription(await pc.createAnswer()); await waitIce(pc);
     // 답에는 등록 정보(event, left 등)를 붙이지 않는다: 붙이면 tracker.openwebtorrent.com이 상대에게 전달하지 않는다(시험으로 확인)
@@ -77,6 +77,12 @@ export class Link extends EventTarget {
     // 트래커 연결은 연결이 맺어질 때(채널이 열릴 때)까지 둔다: 폰이 놓친 답을 다시 보내야 할 수 있다. 첫 요청만 받으므로 코드는 이미 사용된 것이다.
   }
   deny() { this.pending = null; }                                 // 거절하면 다음 상대를 기다린다
+  /** 연결 상태가 바뀌면 알린다. 연결 중이 10초를 넘기면 브라우저가 실패를 선언하기를 기다리지 않고 진단 정보를 먼저 보낸다. */
+  connChanged(pc) {
+    if (pc.connectionState === 'failed') this.emit('ice', this.iceInfo());
+    this.emit('conn', pc.connectionState);
+    if (pc.connectionState === 'connecting') setTimeout(() => { if (pc.connectionState === 'connecting') { this.emit('ice', this.iceInfo()); this.emit('conn', 'slow'); } }, 10000);
+  }
   iceInfo() { const pc = this.pc; return `나: ${candSummary(pc?.localDescription?.sdp || '')} / 상대: ${candSummary(pc?.remoteDescription?.sdp || '')}`; }
   refresh() {
     if (this.done) return;

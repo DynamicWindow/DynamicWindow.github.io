@@ -8,7 +8,7 @@ button{background:#4a8cff;color:#fff}#code{font-size:44px;letter-spacing:.2em;ma
 <div id="join"><p>PC에 보이는 6자리 코드를 입력하세요</p><input id="in" inputmode="numeric" maxlength="6" placeholder="000000"><br><button id="go">연결</button></div>
 <div id="host" hidden><div id="code"></div><button id="ok" hidden>허용</button></div>
 <div id="send" hidden><input type="file" id="f"></div>
-<p id="st"></p><div id="dl"></div><small>코드는 3분 뒤, 또는 연결되면 바로 만료됩니다. 파일은 서버를 거치지 않고 기기끼리 직접 전달됩니다.</small>
+<p id="st"></p><pre id="dbg" style="color:#789;font-size:12px;white-space:pre-wrap;text-align:left"></pre><div id="dl"></div><small>코드는 3분 뒤, 또는 연결되면 바로 만료됩니다. 파일은 서버를 거치지 않고 기기끼리 직접 전달됩니다.</small>
 <script type="module">
 import { Link, newCode } from './dw.js';
 const $ = id => document.getElementById(id), st = t => $('st').textContent = t;
@@ -23,10 +23,14 @@ function wire() {
   window.dw = link;
   link.addEventListener('status', e => { if (!link.host && !link.answered) st(`서버 연결 ${e.detail.open}/${e.detail.total} · 상대를 찾는 중...`); });
   link.addEventListener('hint', e => { st(e.detail.open === 0 ? '서버 연결이 끊겨 있어요. 화면을 켜 둔 채로 다시 연결하는 중...' : 'PC에서 요청이 확인되지 않아요. PC의 코드가 만료되지 않았는지(3분) 확인해 주세요.'); link.refresh(); });
-  link.addEventListener('conn', e => { if (e.detail === 'connecting') st('PC와 직접 연결하는 중...'); else if (e.detail === 'failed') st('직접 연결에 실패했어요. 통신사 망이나 방화벽 때문일 수 있어요. 같은 와이파이에서 다시 시도해 보세요.'); });
+  link.addEventListener('conn', e => { if (e.detail === 'connecting') st('PC와 직접 연결하는 중...'); else if (e.detail === 'failed' || e.detail === 'slow') st('직접 연결에 실패했어요. 통신사 망이나 방화벽 때문일 수 있어요. 같은 와이파이에서 다시 시도해 보세요.'); });
   link.addEventListener('peer', () => post({ t: 'peer' }));
   link.addEventListener('conn', e => post({ t: 'conn', state: e.detail }));
   link.addEventListener('ice', e => post({ t: 'ice', info: e.detail }));
+  // 진단: 막혔을 때 이 줄을 알려 주면 원인을 알 수 있다(연결 상태, ICE 상태, 양쪽 연결 후보 종류)
+  const dbg = () => { const p = link.pc; $('dbg').textContent = p ? `연결 ${p.connectionState} · ICE ${p.iceConnectionState} · 수집 ${p.iceGatheringState}
+${link.iceInfo()}` : ''; };
+  link.addEventListener('conn', dbg); link.addEventListener('ice', dbg); setInterval(dbg, 1000);
   link.addEventListener('open', () => post({ t: 'open' }));
   link.addEventListener('closed', e => post({ t: 'closed', reason: e.detail }));
   let lastP = 0; link.addEventListener('progress', e => { const n = performance.now(); if (n - lastP < 100 && (e.detail.sent ?? e.detail.got) < e.detail.size) return; lastP = n; post({ t: 'progress', p: (e.detail.sent ?? e.detail.got) / Math.max(1, e.detail.size) }); });
