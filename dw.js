@@ -60,13 +60,14 @@ export class Link extends EventTarget {
   }
   async onTracker(w, m) {
     if (this.done || m.info_hash !== this.hash || m.peer_id === this.id) return;
-    if (this.host && m.offer && !this.pending) { this.pending = { m, w }; this.emit('peer'); }       // 첫 번째로 온 상대만 받고, 사용자가 허용하기 전에는 답하지 않는다
+    if (this.host && m.offer && !this.pending) { this.pending = { m, w }; this.emit('peer'); this.answer(); }       // 첫 번째로 온 상대만 받는다. 답은 바로 보낸다(허용을 기다리다 늦으면 사파리가 연결을 못 맺는다). 파일은 허용 뒤에만 보낸다
     else if (this.host && m.offer && this.answerMsg && m.offer_id === this.pending?.m.offer_id) w.send(JSON.stringify(this.answerMsg));          // 폰이 화면이 꺼졌다 켜지며 같은 요청을 다시 보냈다: 놓쳤을 답을 다시 보낸다
     else if (!this.host && m.answer && m.offer_id === this.oid && !this.answered) {
       this.answered = true; await this.pc.setRemoteDescription(m.answer); this.closeTrackers();
     }
   }
-  async approve() {                                              // PC에서 "허용"을 눌렀을 때만 답을 보낸다
+  approve() { this.approved = true; this.emit('approved'); }       // 사용자가 허용했다: 이제부터 파일을 보내도 된다(보내는 쪽 앱이 이 표시를 보고 시작한다)
+  async answer() {
     const { m, w } = this.pending; if (this.pc || this.done) return;
     const pc = this.pc = new RTCPeerConnection({ iceServers: ICE });
     pc.onconnectionstatechange = () => this.connChanged(pc);

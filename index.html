@@ -23,7 +23,7 @@ function wire() {
   window.dw = link;
   link.addEventListener('status', e => { if (!link.host && !link.answered) st(`서버 연결 ${e.detail.open}/${e.detail.total} · 상대를 찾는 중...`); });
   link.addEventListener('hint', e => { st(e.detail.open === 0 ? '서버 연결이 끊겨 있어요. 화면을 켜 둔 채로 다시 연결하는 중...' : 'PC에서 요청이 확인되지 않아요. PC의 코드가 만료되지 않았는지(3분) 확인해 주세요.'); link.refresh(); });
-  link.addEventListener('conn', e => { if (e.detail === 'connecting') st('PC와 직접 연결하는 중...'); else if (e.detail === 'failed' || e.detail === 'slow') st('직접 연결에 실패했어요. 통신사 망이나 방화벽 때문일 수 있어요. 같은 와이파이에서 다시 시도해 보세요.'); });
+  link.addEventListener('conn', e => { if (e.detail === 'connecting') st('PC와 직접 연결하는 중...'); else if (e.detail === 'slow') st('연결이 오래 걸려요. 통신사 망이면 1분 가까이 걸릴 수 있어요. 기다려 주세요...'); else if (e.detail === 'failed') st('직접 연결에 실패했어요. 통신사 망이나 방화벽 때문일 수 있어요. 같은 와이파이에서 다시 시도해 보세요.'); });
   link.addEventListener('peer', () => post({ t: 'peer' }));
   link.addEventListener('conn', e => post({ t: 'conn', state: e.detail }));
   link.addEventListener('ice', e => post({ t: 'ice', info: e.detail }));
