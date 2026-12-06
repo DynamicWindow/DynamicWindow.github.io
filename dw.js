@@ -7,9 +7,10 @@ const CHUNK = 16 * 1024, HIGH = 1 << 20;
 
 /** SDP의 연결 후보를 종류별로 센다(진단용): host(같은 망 주소, .local이면 이름으로 가린 것), srflx(공인 주소), relay(중계). */
 export function candSummary(sdp) {
-  const c = { host: 0, srflx: 0, relay: 0, prflx: 0, mdns: 0 };
-  for (const l of sdp.split(String.fromCharCode(10))) if (l.startsWith('a=candidate')) { const p = l.trim().split(' '); const t = p[p.indexOf('typ') + 1]; c[t] = (c[t] || 0) + 1; if (p[4]?.endsWith('.local')) c.mdns++; }
-  return `host ${c.host}(이름 ${c.mdns}) srflx ${c.srflx} relay ${c.relay}`;
+  const c = { host: 0, srflx: 0, relay: 0, prflx: 0, mdns: 0 }, kinds = [];
+  const kind = a => a.endsWith('.local') ? '이름' : a.includes(':') ? 'v6' : /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a) ? 'TS' : /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a) ? '사설' : '공인';
+  for (const l of sdp.split(String.fromCharCode(10))) if (l.startsWith('a=candidate')) { const p = l.trim().split(' '); const t = p[p.indexOf('typ') + 1]; c[t] = (c[t] || 0) + 1; if (p[4]?.endsWith('.local')) c.mdns++; kinds.push(t[0] + ':' + p[2][0] + ':' + kind(p[4])); }
+  return `host ${c.host}(이름 ${c.mdns}) srflx ${c.srflx} relay ${c.relay} [${kinds.join(' ')}]`;
 }
 const rid = () => [...crypto.getRandomValues(new Uint8Array(10))].map(b => b.toString(16).padStart(2, '0')).join('');   // 20자
 export function newCode() {                       // 한쪽으로 치우치지 않게 거절 표본 추출
@@ -79,9 +80,17 @@ export class Link extends EventTarget {
   deny() { this.pending = null; }                                 // 거절하면 다음 상대를 기다린다
   /** 연결 상태가 바뀌면 알린다. 연결 중이 10초를 넘기면 브라우저가 실패를 선언하기를 기다리지 않고 진단 정보를 먼저 보낸다. */
   connChanged(pc) {
-    if (pc.connectionState === 'failed') this.emit('ice', this.iceInfo());
+    if (pc.connectionState === 'failed' || pc.connectionState === 'connected') this.stats().then(s => this.emit('ice', this.iceInfo() + ' | ' + s));
     this.emit('conn', pc.connectionState);
-    if (pc.connectionState === 'connecting') setTimeout(() => { if (pc.connectionState === 'connecting') { this.emit('ice', this.iceInfo()); this.emit('conn', 'slow'); } }, 10000);
+    if (pc.connectionState === 'connecting') setTimeout(async () => { if (pc.connectionState === 'connecting') { this.emit('ice', this.iceInfo() + ' | ' + await this.stats()); this.emit('conn', 'slow'); } }, 10000);
+  }
+  /** 연결 확인 신호(STUN)가 실제로 오갔는지: 보냄=내가 보낸 수, 받음=상대가 보낸 것을 받은 수, 응답=내 신호에 온 응답 수. 받음>0이면 상대→나 길이, 응답>0이면 나→상대 길이가 열려 있다. */
+  async stats() {
+    try {
+      const n = {}; let s = 0, r = 0, a = 0, tot = 0;
+      (await this.pc.getStats()).forEach(x => { if (x.type === 'candidate-pair') { tot++; n[x.state] = (n[x.state] || 0) + 1; s += x.requestsSent || 0; r += x.requestsReceived || 0; a += x.responsesReceived || 0; } });
+      return `쌍 ${tot} ${JSON.stringify(n)} 보냄 ${s} 받음 ${r} 응답 ${a}`;
+    } catch (e) { return '통계 없음'; }
   }
   iceInfo() { const pc = this.pc; return `나: ${candSummary(pc?.localDescription?.sdp || '')} / 상대: ${candSummary(pc?.remoteDescription?.sdp || '')}`; }
   refresh() {

@@ -28,8 +28,7 @@ function wire() {
   link.addEventListener('conn', e => post({ t: 'conn', state: e.detail }));
   link.addEventListener('ice', e => post({ t: 'ice', info: e.detail }));
   // 진단: 막혔을 때 이 줄을 알려 주면 원인을 알 수 있다(연결 상태, ICE 상태, 양쪽 연결 후보 종류)
-  const dbg = () => { const p = link.pc; $('dbg').textContent = p ? `연결 ${p.connectionState} · ICE ${p.iceConnectionState} · 수집 ${p.iceGatheringState}
-${link.iceInfo()}` : ''; };
+  const dbg = async () => { const p = link.pc; $('dbg').textContent = p ? `연결 ${p.connectionState} · ICE ${p.iceConnectionState} · 수집 ${p.iceGatheringState} | ${link.iceInfo()} | ${await link.stats()}` : ''; };
   link.addEventListener('conn', dbg); link.addEventListener('ice', dbg); setInterval(dbg, 1000);
   link.addEventListener('open', () => post({ t: 'open' }));
   link.addEventListener('closed', e => post({ t: 'closed', reason: e.detail }));
