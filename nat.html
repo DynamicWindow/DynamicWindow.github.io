@@ -14,7 +14,7 @@
   pc.onicecandidate = e => {
     if (!e.candidate) return;
     const p = e.candidate.candidate.split(' ');
-    c.push({ t: p[p.indexOf('typ') + 1], a: p[4], port: p[5], url: e.candidate.url || '' });
+    const ri = p.indexOf('rport'); c.push({ t: p[p.indexOf('typ') + 1], a: p[4], port: p[5], base: ri > 0 ? p[ri + 1] : '', url: e.candidate.url || '' });
   };
   pc.onicecandidateerror = e => errs.push((e.url || '') + ' ' + e.errorCode);
   await pc.setLocalDescription(await pc.createOffer());
@@ -22,13 +22,17 @@
   pc.close();
   const s4 = c.filter(x => x.t === 'srflx' && !x.a.includes(':')), s6 = c.filter(x => x.t === 'srflx' && x.a.includes(':'));
   const ports = [...new Set(s4.map(x => x.port))];
+  // 사파리처럼 소켓을 여러 개 여는 브라우저는 소켓마다 바깥 포트가 달라도 정상이다. 안쪽 포트(같은 망 후보)와 바깥 포트가 같으면 NAT가 포트를 바꾸지 않는 것이라 대칭형이 아니다.
+  const hostPorts = new Set(c.filter(x => x.t === 'host').map(x => x.port));
+  const kept = s4.length > 0 && s4.every(x => hostPorts.has(x.port));
   let v;
   if (s4.length === 0) v = '공인 IPv4 주소를 찾지 못했어요 (IPv6만 있거나 STUN이 막혀 있어요)';
-  else if (ports.length === 1) v = '✅ 바깥 포트가 하나로 보여요: 대칭형은 아닌 것 같아요 (직접 연결이 될 수 있는 형태)';
-  else v = '❌ 서버마다 바깥 포트가 달라요 (' + ports.length + '종류): 대칭형, 직접 연결이 안 되는 망';
+  else if (kept) v = '✅ 바깥 포트가 안쪽 포트 그대로예요: 대칭형이 아니에요 (직접 연결이 될 수 있는 형태)';
+  else if (ports.length === 1) v = '✅ 바깥 포트가 하나로 보여요: 대칭형은 아닌 것 같아요';
+  else v = '❓ 포트가 안쪽과 달라요 (' + ports.length + '종류): 대칭형일 수 있어요. 결과 줄을 알려 주세요';
   v += '\n공인 IPv6: ' + (s6.length ? '있음' : '없음');
   document.getElementById('v').textContent = v;
   document.getElementById('v').style.whiteSpace = 'pre-line';
-  document.getElementById('d').textContent = '후보 ' + c.length + '개 / 공인 IPv4 ' + s4.length + '개(포트 ' + ports.join(', ') + ') / 오류 ' + errs.length + '건 [' + errs.join(' | ') + ']\n' + c.map(x => x.t + ' ' + (x.a.endsWith('.local') ? '이름' : x.a.includes(':') ? 'v6' : 'v4') + ' ' + x.port + ' ' + x.url).join('\n');
+  document.getElementById('d').textContent = '후보 ' + c.length + '개 / 공인 IPv4 ' + s4.length + '개(포트 ' + ports.join(', ') + ') / 오류 ' + errs.length + '건 [' + errs.join(' | ') + ']\n' + c.map(x => x.t + ' ' + (x.a.endsWith('.local') ? '이름' : x.a.includes(':') ? 'v6' : 'v4') + ' ' + x.port + (x.base ? ' (안쪽 ' + x.base + ')' : '') + ' ' + x.url).join('\n');
 })();
 </script></body></html>
